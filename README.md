@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
 [![DSH](https://img.shields.io/badge/DSH-%3E%3D0.2.1--rc.1-7c6cf5)](https://github.com/deepseek-ai)
 
-把自托管的 [Penpot](https://penpot.app) 变成 DSH 的一个侧边栏插件：**右侧栏多一个「Penpot」标签页，里面就是完整的 Penpot 编辑器**；同时宿主注册 11 个模型工具——文件级增删改查、画板导出 PNG/JPEG/SVG，以及**通过 Penpot 内建 MCP 在在线文件里跑代码**（建画板、改样式、量尺寸都行）。不用手搓 HTTP，也不用再装 Penpot 侧插件。
+把自托管的 [Penpot](https://penpot.app) 变成 DSH 的一个侧边栏插件：**右侧栏多一个「Penpot」标签页，里面就是完整的 Penpot 编辑器**；同时宿主注册 12 个模型工具——文件级增删改查、画板导出 PNG/JPEG/SVG，以及**通过 Penpot 内建 MCP 在在线文件里跑代码**（建画板、改样式、量尺寸都行）。不用手搓 HTTP，也不用再装 Penpot 侧插件。
 
 > **English** — dsh-penpot embeds a self-hosted Penpot into the DSH web GUI sidebar: a same-origin reverse proxy (strips `X-Frame-Options` / CSP, rewrites `penpotPublicURI`, injects the auth cookie), 11 model-facing tools for file CRUD and board export, and an MCP client that talks to Penpot's **built-in** MCP plugin so the model can run code on the open canvas. MIT licensed; requires Penpot ≥ 2.17 and `dsh-better-sidebar` ≥ 0.28.
 
@@ -14,6 +14,56 @@
 - **画板导出**：逐板导出 PNG/JPEG/SVG（1–4x），落盘并返回本地路径与可点开的链接。
 - **画布级编辑**：接 Penpot 2.17 自带的 MCP 插件，在**当前打开的文件**里执行代码，结果以 JSON 回传。
 - **零 Penpot 侧安装**：不需要往 Penpot 里装任何插件。
+- **自己打开并连接**：`penpot_open` 把目标文件和页面在侧栏打开，需要时点一次 Penpot 的「Connect here」，直到宿主探针确认文件和页面两个 ID 都对上。
+
+## 多车道并行（lanes，v0.5）
+
+一个 Penpot 服务上**同时**开多份文件、每条车道一条独立 MCP 连接，互不踢线。
+
+- Penpot ≥ 2.17 对每个 `userToken` 只允许一条插件 WebSocket（第二条直接 `1008 Duplicate connection`），且 token 从不当凭据用、只当路由键——所以插件给每条车道一个后缀 token，并在每次加载、每条连接上再加序号（`<raw>-<车道>-<加载>-<连接序号>`）。服务端没清理掉的旧连接因此挡不住新框架，默认车道也不会和你自己的 Penpot 标签页抢同一个槽位。
+
+```json
+// ~/.dsh/profiles/web/package.json 里 dsh-penpot 的 config
+{
+  "lanes": [
+    { "id": "lane1", "port": 9010 },
+    { "id": "lane2", "port": 9011 }
+  ]
+}
+// 或简写：{ "laneCount": 3, "laneBasePort": 9010 }
+```
+
+- 不配置 `lanes` = 单车道（`default`、端口 9002；MCP 令牌照样带加载与连接序号）。
+- **端口是契约**：显式写了 port 就 fail-fast，占用即报错，不会静默 +1 漂移（否则浏览器里已经打开的 URL 全指错地方）。
+- 模型工具都支持可选 `lane`：`penpot_run_code` / `penpot_mcp_status` / `penpot_status` / `penpot_api_info`，另有 `penpot_lanes` 一次列出全部车道的端口、URL、连接状态与当前文件。
+- 侧栏：车道数 > 1 时顶栏出现车道下拉（切换 iframe 的 origin）和「新窗口」按钮（把当前文件放到该车道的独立浏览器窗口）。
+- 运维：连接由插件自己建立（见下一节）。宿主侧 MCP 调用直连 `/mcp/stream`，带的是该车道最近一条连接的令牌，不依赖代理端口。
+
+细节与排障：`~/.dsh/skills/aiyi-detail-longpage/references/52-penpot-lanes.md`；独立版（不依赖本插件）：`E:\deepseek harness\penpot-lanes\`.
+
+## 自动打开并连接（v0.5）
+
+`penpot_open` 不再只是返回一个 URL：它让侧栏打开目标文件和页面，并等到 MCP 确认两个 ID。
+
+1. 宿主解析文件、团队和页面（`page_name` 必须唯一，重复就改用 `page_id`；`resolve_only:true` 只解析，不碰侧栏）。
+2. 侧栏把编辑器框架指向目标。同一文件换页只改地址哈希，不重载编辑器。
+3. 宿主每 450ms 用 MCP 探针核对文件和页面 ID。令牌槽位空闲，或连续两次无应答时，授权侧栏里的编辑器点一次「Connect here」。
+4. 探针确认两个 ID 后返回 `connected:true`；否则返回 `state` 和 `error` 说明卡在哪。
+
+返回字段：`ok`、`state`、`opened`、`connected`、`editorState`、`via`、`actualFileId`、`actualPageId`、`file`、`page`、`error`、`pages`、`url`、`externalUrl`。
+
+- `state`：`connected`、`resolved`、`timeout`、`mismatch`、`inactive`、`disabled`、`occupied`、`unavailable`、`cancelled`、`busy`、`missing_mcp`、`proxy_unavailable`。
+- `editorState`：编辑器框架自报的状态，如 `available`、`online`、`loading`、`different`、`login`、`blocked`、`silent`、`requested`。
+- `via`：`in-place`（编辑器内换页）、`reload`（框架重载过一次）或空。
+
+要点：
+
+- 只发给侧栏当前选中的会话；「模型打开工具」开关关闭或 Penpot 页签被禁用时会返回 `disabled` / `inactive`，这时再请用户协助。
+- `penpot_run_code` 带 `file_id`、`page_id` 时，执行前再核对一次，不符直接报错，不会改到别的页面。
+- 每条 MCP 连接用一个独立令牌，宿主只和自己侧栏里最近那条连接对话；重载插件后会自动换槽位并重连。
+- 桌面侧栏在后台时也接收请求（未在本机验证）。
+
+本机实测（2026-12-15）：打开并连接 0.5–2 秒；同文件换页 2.4 秒、切回 2.7 秒；重载插件后自动恢复。界面观感未做截图验收。
 
 ## 它是怎么拼起来的
 
@@ -35,7 +85,7 @@ flowchart LR
   end
   subgraph Host["DSH 宿主 (cordis)"]
     Proxy["反代 :9002<br/>剥 frame 头 / 改写 config.js / 注入 cookie"]
-    Tools["11 个 penpot_* 模型工具"]
+    Tools["12 个 penpot_* 模型工具"]
     MCPClient["MCP 客户端<br/>JSON + SSE"]
   end
   Penpot["Penpot 后端 :9001<br/>RPC + /api/export + /mcp/stream"]
@@ -120,19 +170,19 @@ dsh web
 
 | 工具 | 参数 | 作用 |
 | --- | --- | --- |
-| `penpot_status` | — | Penpot 可达性、登录态、代理端口、profile 邮箱 |
+| `penpot_status` | `lane?` | Penpot 可达性、登录态、代理端口、profile 邮箱，以及侧栏是否在接收请求（`sidebar`） |
 | `penpot_files` | `refresh?` | 跨团队/项目列出文件（按 modifiedAt 倒序），默认走 20s 缓存 |
-| `penpot_open` | `file_id`（必填）、`team_id?`、`page_id?` | 返回可直接嵌入的 `url` 与原站 `externalUrl`；缺 teamId/pageId 时自动补 |
+| `penpot_open` | `file_id`（必填）、`team_id?`、`page_id?`、`page_name?`、`lane?`、`resolve_only?`、`timeout_ms?` | 在侧栏打开目标文件和页面并等 MCP 确认两个 ID；`resolve_only` 只解析并列出页面 |
 | `penpot_create_file` | `name`、`project_id?` | 建文件；缺省落到第一个团队的第一个项目 |
 | `penpot_rename_file` | `file_id`、`name` | 改名 |
 | `penpot_duplicate_file` | `file_id`、`name?` | 复制（RPC 参数键是 `file-id`） |
 | `penpot_delete_file` | `file_id` | 移到回收站（Penpot 里可恢复） |
 | `penpot_export` | `file_id`、`page_id?`、`object_ids?`、`scale?`、`format?` | 把画板导出成 PNG/JPEG/SVG 落到 `exportDir`，返回本地路径与 `/penpot/exports/...` 链接；缺省导出该页全部根画板 |
-| `penpot_mcp_status` | — | 浏览器里那个 Penpot 文件是否已连上 MCP：`{ok, connected, file, page, selection, error, tokenPresent}` |
-| `penpot_run_code` | `code`（必填） | 在**当前打开的文件**里同步执行代码（函数体，可用 `penpot` / `penpotUtils` / `storage`），`return` 的值以 pretty JSON 返回，附 `log` |
-| `penpot_api_info` | `type`（必填）、`member?` | 查 Penpot 插件 API 文档：`api_info('Board')`、`api_info('Board','width')` |
+| `penpot_mcp_status` | `lane?` | 侧栏里那个 Penpot 文件是否已连上 MCP：`{ok, connected, file, page, fileId, pageId, selection, error, tokenPresent, lane}` |
+| `penpot_run_code` | `code`（必填）、`file_id?`、`page_id?`、`lane?` | 在**当前打开的文件**里同步执行代码（函数体，可用 `penpot` / `penpotUtils` / `storage`），`return` 的值以 pretty JSON 返回，附 `log`；带 ID 时执行前核对 |
+| `penpot_api_info` | `type`（必填）、`member?`、`lane?` | 查 Penpot 插件 API 文档：`api_info('Board')`、`api_info('Board','width')` |
 
-工具与 HTTP 路由共用同一层 `core*()` 实现，两边行为一致。文件级操作走 access token，不需要浏览器；**画板级编辑（`penpot_run_code`）走 Penpot 内建 MCP**，需要浏览器里那个文件是打开的。
+工具与 HTTP 路由共用同一层 `core*()` 实现，两边行为一致。文件级操作走 access token，不需要浏览器；**画板级编辑（`penpot_run_code`）走 Penpot 内建 MCP**，先 `penpot_open` 打开目标并确认 `connected:true`。
 
 ## 侧栏使用
 
@@ -154,7 +204,7 @@ Penpot 2.17 自带一个 MCP 插件：工作区打开时，只要 profile 里 `m
 
 1. Penpot 里打开 设置 → 集成（Integrations），生成 **MCP key**（会同时把 `mcp-enabled` 置为 true）；
 2. 把 key 写进 `~/.penpot-mcp-token`（纯文本一行，JWE）；
-3. 浏览器里那个 Penpot 文件要**开着**（插件永远跟着当前打开的文件走，同一 token 只允许一条连接）。
+3. 不用手动开文件：`penpot_open` 会自己打开并连接（插件永远跟着当前打开的文件走，同一 token 只允许一条连接，插件给每条连接单独的令牌）。
 
 反代必须转发 WebSocket 握手头（`Connection: Upgrade` / `Upgrade: websocket`），否则插件连不上、`penpot_mcp_status` 会一直 `connected:false`——这条在 `lib/index.js` 的 `server.on('upgrade', …)` 里已处理，并顺带修好了 Penpot 自身的 `/ws/notifications`。
 
@@ -166,8 +216,8 @@ Penpot 2.17 自带一个 MCP 插件：工作区打开时，只要 profile 里 `m
 node .\test\harness.mjs           # 假 ctx 起宿主：验 status/files/open + 代理头 + cookie 注入
 node .\test\client-harness.mjs    # 假 ModuleLoader 验浏览器半侧的 tab 注册
 node .\test\smoke-mutations.mjs   # 打真实实例的 /penpot/files/* 变更路由（会建/删探针文件）
-node .\test\tools-smoke.mjs       # 假 ctx 收集 11 个工具并逐条 execute（含探针文件清理）
-node .\test\open-smoke.mjs        # 验 penpot_open 的 teamId/url
+node .\test\tools-smoke.mjs       # 假 ctx 收集 12 个工具并逐条 execute（含探针文件清理）
+node .\test\open-smoke.mjs        # 验 penpot_open 的 teamId/url（显式 resolve_only）
 node .\test\core-export.mjs       # 真实例：get-file 解析页面/根画板并导出前两块画板
 node .\test\export-ui.mjs         # 假 React 跑侧栏导出弹窗：开窗→选页→POST→结果链接
 node .\test\mcp-core.mjs          # 直测 internals：MCP status / run_code / api_info
@@ -176,6 +226,8 @@ node .\test\mcp-tools.mjs         # 拉四个 Penpot MCP 子工具的 inputSchem
 node .\test\mcp-ui.mjs            # 假 React 跑侧栏 MCP 弹窗：状态行→改代码→POST→结果渲染
 node .\test\proxy-ws.mjs          # 验反代 WebSocket upgrade 能连上（101）
 node .\test\profile-props.mjs     # 验 transit 编解码与 profile 属性读取
+node --test test/workspace.test.mjs   # 离线：侧栏桥接的投递、超时、换页、重连规则
+node --test test/editor.test.mjs      # 离线：编辑器桥只响应已核实的来源、按授权点一次连接
 ```
 
 `test/serve.mjs` + `test/embed.html` 是调试用的常驻代理和跨源 iframe 验证页（把里面的 `<team-id>` / `<file-id>` 换成自己的）。
@@ -190,8 +242,9 @@ node .\test\profile-props.mjs     # 验 transit 编解码与 profile 属性读�
 | 反代未就绪 | 9002–9006 都被占；看宿主日志里的 `proxy failed` |
 | `+` 菜单里没有 Penpot | 宿主半侧没加载（没重启）或 `dsh-better-sidebar` 版本过旧（需 ≥ 0.28） |
 | 工具列表里看不到 `penpot_*` | 同上：宿主没重启；启动日志应有 `[dsh-penpot] registered 11 penpot_* tools` |
-| `penpot_mcp_status` 一直 `connected:false` | ① 浏览器里没开该 Penpot 文件；② `~/.penpot-mcp-token` 缺失/过期；③ 反代没转发 WS upgrade（看 Penpot 容器日志有没有 `New WebSocket connection established`） |
-| MCP 报 `No Penpot instance connected for user token` | token 与「当前打开的标签页」不是同一个 Penpot profile；在设置→集成里重新生成 key 并更新文件 |
+| `penpot_mcp_status` 一直 `connected:false` | ① 先跑 `penpot_open`（它会自己打开并连接）；② `~/.penpot-mcp-token` 缺失/过期；③ 反代没转发 WS upgrade（看 Penpot 容器日志有没有 `New WebSocket connection established`） |
+| MCP 报 `No Penpot instance connected for user token` | `penpot_open` 会在这个状态下自动点一次连接；一直失败就重新生成 key 并更新文件 |
+| `penpot_open` 返回 `timeout` | 看 `editorState`：`login` 需要登录，`different` / `loading` 是框架没到目标页，`silent` / `noframe` 是侧栏框架没回应，`requested` 是已点连接但 MCP 未确认；`state:inactive` 表示当前会话的侧栏没在接收 |
 | 图片/字体 404 | 代理只转发不改路径；Penpot 前端用绝对路径，直连原站正常就说明是代理没起来 |
 
 ## 设计取舍与踩过的坑
@@ -201,6 +254,9 @@ node .\test\profile-props.mjs     # 验 transit 编解码与 profile 属性读�
 - **不依赖 `@deepseek-ai/dsh-tools` 的 `defineTool`**：插件常以 junction 链到别的盘，realpath 落在 profile 作用域外，`dsh-app-boot` 的解析拦截不覆盖，裸 import 会 `ERR_MODULE_NOT_FOUND`。所以自带一个等价的 `defineLocalTool`（参数 spec → JSON Schema，`output.schema` 透传），只依赖 `ctx.tools.register` 的公开契约。
 - **`/penpot/status` 同时返回扁平与嵌套字段**：扁平字段给老客户端，嵌套 `penpot{} / proxy{} / profile{}` 给新客户端，避免半截升级时按钮全灰。
 - **`transit+json` 自己实现**：Penpot 的 RPC 与 `/api/export` 都是 transit，`~u` uuid、缓存码、tagged shape 三个点错一个就解不出数据结构，故在 `lib/transit.js` 里做了一份无依赖实现并与参考实现逐条对比验证。
+- **MCP 令牌按连接分配**：Penpot 对同一令牌只留一条连接并拒绝重复。早期代理销毁时没关上游连接，留下占住槽位的僵尸连接，新框架怎么点都连不上。现在浏览器端关闭或代理销毁时一并关闭上游连接，每条连接再用独立令牌。
+- **侧栏来源不能靠请求头**：桌面侧栏跑在自定义协议来源上，它的请求没有 `Origin` / `Referer`，框架导航在抓取元数据里是 cross-site。所以框架地址由宿主生成，编辑器桥只回答宿主核实过的来源。
+- **自动点连接要讲条件**：只有槽位空闲（服务端明确说没有实例）或连续两次无应答时才点一次，并且只点侧栏自己的编辑器里的「Connect here」，不碰断开开关。
 
 ## 路线图
 

@@ -24,23 +24,36 @@ const exports = registration.factory((name) => {
   throw new Error('unexpected require: ' + name);
 });
 
-assert.deepEqual(exports.inject, ['betterSidebar']);
+assert.deepEqual(exports.inject, []);
 let registered = null;
-let effectRan = false;
+let attach;
+let tabs = 0;
 exports.apply({
-  betterSidebar: {
-    registerTab(descriptor) {
-      registered = descriptor;
-      return () => {};
-    },
-  },
-  effect(fn) {
-    effectRan = true;
-    return fn();
+  inject(keys, fn) {
+    assert.deepEqual(keys, ['betterSidebar']);
+    attach = fn;
   },
 });
+assert.equal(registered, null);
+let cleanup;
+const scope = {
+  effect(fn) { cleanup = fn(); },
+  betterSidebar: {
+    registerTab(descriptor) {
+      assert.equal(++tabs, 1);
+      registered = descriptor;
+      return () => { tabs--; };
+    },
+  },
+};
+attach(scope);
+cleanup();
+assert.equal(tabs, 0);
+attach(scope);
+assert.equal(tabs, 1);
+cleanup();
+assert.equal(tabs, 0);
 
-assert.ok(effectRan, 'registerTab must be wrapped in ctx.effect');
 assert.equal(registered.id, 'dsh-penpot:design');
 assert.equal(registered.title(), 'Penpot');
 assert.equal(typeof registered.component, 'function');

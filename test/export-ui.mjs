@@ -49,8 +49,9 @@ const reactStub = {
     const changed = !prev || !deps || deps.some((value, i) => value !== prev[i]);
     if (changed) {
       slots['effect' + index] = deps || [];
-      const cleanup = fn();
-      if (typeof cleanup === 'function') queueMicrotask(cleanup);
+      // Cleanup runs on a dependency change or unmount, not on the next microtask.
+      slots['cleanup' + index]?.();
+      slots['cleanup' + index] = fn();
     }
   },
 };
@@ -64,6 +65,7 @@ const exports = registration.factory((name) => {
 
 responses.set('/penpot/status', { ok: true, penpot: { reachable: true, origin: 'http://localhost:9001' }, proxy: { ready: true, port: 9002 } });
 responses.set('/penpot/files', { ok: true, files: [{ id: 'file-1', name: '样例文件', teamId: 'team-1' }] });
+responses.set('/penpot/mcp/status', { ok: true, connected: true, lane: 'default', fileId: 'file-1', pageId: 'page-1' });
 responses.set('/penpot/open', { ok: true, url: 'http://localhost:9002/#/workspace?file-id=file-1' });
 responses.set('/penpot/file-info', { ok: true, fileId: 'file-1', name: '样例文件', pages: [{ id: 'page-1', name: '主图页', frameCount: 5, frames: [] }, { id: 'page-2', name: '详情页', frameCount: 3, frames: [] }] });
 responses.set('/penpot/files/export', { ok: true, count: 2, exportDir: 'C:/tmp/exports', files: [{ filename: '方图01.png', bytes: 2048, url: '/penpot/exports/a.png' }, { filename: '竖图01.png', bytes: 4096, url: '/penpot/exports/b.png' }] });

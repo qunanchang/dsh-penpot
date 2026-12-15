@@ -48,8 +48,9 @@ const reactStub = {
     const changed = !prev || !deps || deps.some((value, i) => value !== prev[i]);
     if (changed) {
       slots['effect' + index] = deps || [];
-      const cleanup = fn();
-      if (typeof cleanup === 'function') queueMicrotask(cleanup);
+      // Cleanup runs on a dependency change or unmount, not on the next microtask.
+      slots['cleanup' + index]?.();
+      slots['cleanup' + index] = fn();
     }
   },
 };
@@ -64,7 +65,7 @@ const exports = registration.factory((name) => {
 responses.set('/penpot/status', { ok: true, penpot: { reachable: true, origin: 'http://localhost:9001' }, proxy: { ready: true, port: 9002 } });
 responses.set('/penpot/files', { ok: true, files: [{ id: 'file-1', name: '样例文件', teamId: 'team-1' }] });
 responses.set('/penpot/open', { ok: true, url: 'http://localhost:9002/#/workspace?file-id=file-1' });
-responses.set('/penpot/mcp/status', { ok: true, connected: true, file: '样例文件', page: '主图页', selection: 2, error: '', tokenPresent: true });
+responses.set('/penpot/mcp/status', { ok: true, connected: true, lane: 'default', file: '样例文件', fileId: 'file-1', pageId: 'page-1', page: '主图页', selection: 2, error: '', tokenPresent: true });
 responses.set('/penpot/mcp/call', { ok: true, text: '{\n  "page": "主图页",\n  "shapes": 265\n}', log: 'hello log' });
 
 slots = [];
@@ -118,6 +119,8 @@ await flush();
 const call = posted.find((item) => item.url === '/penpot/mcp/call');
 assert.ok(call, 'posts to /penpot/mcp/call');
 assert.equal(call.body.code, code, 'sends the edited code');
+assert.equal(call.body.fileId, 'file-1');
+assert.equal(call.body.pageId, 'page-1');
 const pretag = findAll(tree, (n) => n.type === 'pre');
 assert.ok(pretag.length >= 1, 'renders result pre');
 assert.ok(pretag.some((n) => textOf(n).includes('shapes')), 'result text rendered');

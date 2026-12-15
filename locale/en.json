@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Penpot workspace",
+    "description": "Open a file and page in the DSH sidebar, confirm the MCP target, edit the canvas and export boards. Automatic opening requires a visible conversation, sidebar opening enabled and Penpot MCP configured."
+  }
+}

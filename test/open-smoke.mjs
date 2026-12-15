@@ -6,6 +6,6 @@ await new Promise((r) => setTimeout(r, 1200));
 const t = tools.find((x) => x.name === 'penpot_open');
 const files = await tools.find((x) => x.name === 'penpot_files').execute({ refresh: true }, {});
 const f = files.files[0];
-const opened = await t.execute({ file_id: f.id }, {});
+const opened = await t.execute({ file_id: f.id, resolve_only: true }, {});
 console.log(JSON.stringify({ name: f.name, teamId: !!opened.teamId, pageId: !!opened.pageId, url: opened.url.slice(0, 120) }));
 process.exit(0);
