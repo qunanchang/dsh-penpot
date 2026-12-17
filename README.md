@@ -39,7 +39,7 @@
 - 侧栏：车道数 > 1 时顶栏出现车道下拉（切换 iframe 的 origin）和「新窗口」按钮（把当前文件放到该车道的独立浏览器窗口）。
 - 运维：连接由插件自己建立（见下一节）。宿主侧 MCP 调用直连 `/mcp/stream`，带的是该车道最近一条连接的令牌，不依赖代理端口。
 
-细节与排障：`~/.dsh/skills/aiyi-detail-longpage/references/52-penpot-lanes.md`；独立版（不依赖本插件）：`E:\deepseek harness\penpot-lanes\`.
+多车道排障时，先用 `penpot_lanes` 核对每条车道的端口和当前文件，再用 `penpot_mcp_status` 指定相同的 `lane` 检查连接。若端口被占用，调整配置并重新打开对应车道。
 
 ## 自动打开并连接（v0.5）
 
